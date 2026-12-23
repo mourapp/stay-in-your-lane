@@ -1,6 +1,4 @@
 # Stay In Your Lane — The Map Organization (themaporg.com)
-# Placeholder for Google AdSense / H5 Games Ads.
-# When The Map Organization's Publisher ID is ready, uncomment and replace
-# pub-XXXXXXXXXXXXXXXX with the real ID (keep the DIRECT line format).
-#
-# google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0
+# Google AdSense / H5 Games Ads.
+
+google.com, pub-4544996934098348, DIRECT, f08c47fec0942fa0
