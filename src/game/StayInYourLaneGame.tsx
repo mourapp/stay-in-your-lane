@@ -6310,6 +6310,9 @@ export default function StayInYourLaneGame() {
     wrongRouteMessage: string;
     stageBannerText: string;
     stageBannerTimer: number;
+    bannerText: string;
+    bannerColor: string;
+    bannerTimer: number;
     outcomeCard: OutcomeCard | null;
   }>({
     stage: "kid",
@@ -6349,6 +6352,9 @@ export default function StayInYourLaneGame() {
     wrongRouteMessage: "",
     stageBannerText: "",
     stageBannerTimer: 0,
+    bannerText: "",
+    bannerColor: "#FDE047",
+    bannerTimer: 0,
     outcomeCard: null,
   });
 
@@ -6440,6 +6446,9 @@ export default function StayInYourLaneGame() {
       wrongRouteMessage: wrongRouteMessage(eng.wrongRouteOcean ? "yacht" : "kid"),
       stageBannerText: eng.stageBannerText,
       stageBannerTimer: eng.stageBannerTimer,
+      bannerText: eng.bannerText,
+      bannerColor: eng.bannerColor,
+      bannerTimer: eng.bannerTimer,
       outcomeCard: eng.outcomeCard,
     });
   }, []);
@@ -9174,22 +9183,7 @@ export default function StayInYourLaneGame() {
             ctx.restore();
           }
 
-          // Top status banner inside canvas
-          if (eng.bannerTimer > 0 && phaseRef.current === "playing" && !eng.outcomeCard) {
-            ctx.save();
-            ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
-            ctx.strokeStyle = eng.bannerColor;
-            ctx.lineWidth = 2.5;
-            drawRoundedRect(ctx, CW / 2 - 335, 214, 670, 46, 14);
-            ctx.fill();
-            ctx.stroke();
-            ctx.fillStyle = eng.bannerColor;
-            ctx.font = "800 17px system-ui, sans-serif";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(eng.bannerText, CW / 2, 237, 640);
-            ctx.restore();
-          }
+          // Status banners render in the top HUD stack so they stay off the vehicle.
 
           ctx.restore();
         }
@@ -9288,12 +9282,9 @@ export default function StayInYourLaneGame() {
           />
 
           {phase !== "select" && (
+            <div className="siyl-top-stack">
             <div
               style={{
-                position: "absolute",
-                top: 8,
-                left: 8,
-                right: 8,
                 background: "rgba(10, 16, 34, 0.74)",
                 border: "1px solid rgba(255,255,255,0.18)",
                 borderRadius: 12,
@@ -9459,6 +9450,33 @@ export default function StayInYourLaneGame() {
                 />
               </div>
             </div>
+            {phase === "playing" && hud.bannerTimer > 0 && hud.bannerText && !hud.outcomeCard && !hud.countdownActive && !hud.wrongRouteHold && !hud.bankruptHold && (
+              <div className="siyl-status-strip" style={{ color: hud.bannerColor }} aria-live="polite">
+                {hud.bannerText}
+              </div>
+            )}
+            {phase === "playing" && hud.losing && !adBusy && !hud.countdownActive && !hud.bankruptHold && !hud.wrongRouteHold && (
+              <div className="siyl-endless-strip" data-endless-strip="true">
+                {hud.canRescue && (
+                  <button
+                    type="button"
+                    className="siyl-endless-ad"
+                    data-endless-ad="true"
+                    onClick={() => void watchSecondChanceAd()}
+                  >
+                    🎬 Watch Short Ad — Escape &amp; Second Chance
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="siyl-endless-restart"
+                  onClick={() => startGame(riderId, "kid", true)}
+                >
+                  Realize &amp; Restart
+                </button>
+              </div>
+            )}
+            </div>
           )}
 
           {phase === "playing" && touchHintVisible && controlMode === "touch" && !adBusy && (
@@ -9552,56 +9570,6 @@ export default function StayInYourLaneGame() {
             </div>
           )}
 
-          {phase === "playing" && hud.losing && !adBusy && !hud.countdownActive && !hud.bankruptHold && !hud.wrongRouteHold && (
-            <div
-              style={{
-                position: "absolute",
-                left: 10,
-                right: 10,
-                bottom: 10,
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-                alignItems: "stretch",
-              }}
-            >
-              {hud.canRescue && (
-                <button
-                  type="button"
-                  onClick={() => void watchSecondChanceAd()}
-                  style={{
-                    cursor: "pointer",
-                    borderRadius: 12,
-                    padding: "10px 12px",
-                    fontSize: 13,
-                    fontWeight: 800,
-                    background: "#FACC15",
-                    color: "#0F172A",
-                    border: "none",
-                  }}
-                >
-                  🎬 Watch Short Ad — Escape &amp; Second Chance
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => startGame(riderId, "kid", true)}
-                style={{
-                  cursor: "pointer",
-                  borderRadius: 10,
-                  padding: "6px 10px",
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  background: "rgba(10, 16, 34, 0.7)",
-                  color: "#E2E8F0",
-                  border: "1px solid rgba(255,255,255,0.35)",
-                  alignSelf: "flex-end",
-                }}
-              >
-                Realize &amp; Restart
-              </button>
-            </div>
-          )}
 
           {adBusy && (
             <div

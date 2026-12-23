@@ -277,19 +277,80 @@ a {
   position: absolute;
   left: 8%;
   right: 8%;
-  bottom: 14%;
+  top: 46%;
   z-index: 5;
   pointer-events: none;
-  padding: 10px 12px;
+  padding: 6px 10px;
   border-radius: 999px;
   text-align: center;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 800;
   color: #f8fafc;
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(125, 211, 252, 0.55);
   box-shadow: 0 0 18px rgba(56, 189, 248, 0.28);
   animation: siyl-touch-hint-fade 3.8s ease-out forwards;
+}
+
+.siyl-top-stack {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.siyl-status-strip {
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid currentColor;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.siyl-endless-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  pointer-events: auto;
+}
+
+.siyl-endless-ad {
+  width: 100%;
+  min-height: 24px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 999px;
+  background: #facc15;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.15;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.siyl-endless-restart {
+  align-self: flex-end;
+  min-height: 20px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(10, 16, 34, 0.78);
+  color: #e2e8f0;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.15;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 @keyframes siyl-touch-hint-fade {
