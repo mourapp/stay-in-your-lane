@@ -9,7 +9,7 @@
     "build:portal": "node scripts/build-portal.mjs",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test tests/countdown.test.ts tests/polish.test.ts tests/controls.test.ts tests/traps.test.ts tests/ads.test.ts tests/outcome.test.ts"
+    "test": "node --experimental-strip-types --test tests/countdown.test.ts tests/polish.test.ts tests/controls.test.ts tests/traps.test.ts tests/ads.test.ts tests/outcome.test.ts tests/lifePoints.test.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

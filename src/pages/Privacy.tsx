@@ -65,8 +65,8 @@ export default function Privacy() {
         Preview Mode does not load Google ads.
       </p>
       <p>
-        Our ads.txt file lists authorized digital sellers once The Map Organization’s AdSense
-        Publisher ID is added.
+        Our ads.txt file lists Google as an authorized digital seller for publisher
+        pub-4544996934098348.
       </p>
 
       <h2>Hosting and technical logs</h2>

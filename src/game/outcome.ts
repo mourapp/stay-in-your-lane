@@ -38,14 +38,15 @@ const UPGRADE_STOPS = new Set([
 ]);
 
 const EXPLANATIONS: Record<string, string> = {
-  "GAS STATION": "Fuel kept you ready and added points.",
+  "GAS STATION": "FUELED UP! You recharged Life Points.",
   LIBRARY: "Knowledge paid off with more Life Points.",
   "TOY STORE": "Toys pulled you off course and cost points.",
   "VIDEO GAME STORE": "Games distracted you and cost points.",
   "ENDLESS ARCADE": "The arcade loop stole time and points.",
   "CANDY STORE": "Candy distracted you and cost points.",
   "ICE CREAM SHOP": "A sweet stop pulled you off the road.",
-  "FAST FOOD": "A quick bite kept you moving and added points.",
+  "FAST FOOD": "NOURISHED! A quick bite recharged Life Points.",
+  "GROCERY MARKET": "NOURISHED! Groceries recharged Life Points.",
   SCHOOL: "Staying sharp in school earned points.",
   "NEVER-GROW-UP PLAYLAND": "Playland pulled you into a long loop.",
   GYM: "Training made you stronger and added points.",
@@ -100,9 +101,9 @@ export function outcomeHeader(kind: OutcomeKind): string {
 }
 
 export function outcomePointsLabel(points: number): string {
-  if (points > 0) return "+" + points + " PTS";
-  if (points < 0) return points + " PTS";
-  return "0 PTS";
+  if (points > 0) return "+" + points + " LIFE POINTS";
+  if (points < 0) return points + " LIFE POINTS";
+  return "0 LIFE POINTS";
 }
 
 export function outcomeExplanation(storeName: string, points: number, visitMsg = ""): string {

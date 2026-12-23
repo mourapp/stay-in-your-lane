@@ -81,6 +81,28 @@ import {
   type OutcomeCard,
 } from "./outcome";
 import {
+  LOW_LIFE_CALLOUT,
+  isFamilyFeedStop,
+  isLowLifePoints,
+  lifeGateMessage,
+  lifeHudLabel,
+  lifeProgress,
+  meetsLifeGate,
+  stageLifeDrain,
+  stageLifeTarget,
+} from "./lifePoints";
+import {
+  FAMILY_CAUGHT_CALLOUT,
+  FAMILY_START_GAP,
+  familyCatchClosesGap,
+  familyDrainPerSecond,
+  familyHasCaughtUp,
+  familyHasEscaped,
+  familyHudLabel,
+} from "./familyChase";
+import { vehicleKindForStage, vehicleLabelForStage } from "./vehicles";
+import { ESCAPE_CALLOUT, escapeSignName } from "./endlessEscape";
+import {
   TOUCH_HINT_TEXT,
   classifyTouchEnd,
   dragLaneDelta,
@@ -249,6 +271,7 @@ const RIGHT_TEEN_STORES: readonly StoreDef[] = [
   { name: "CANDY STORE", roof: "#9D174D", wall: "#500724", accent: "#94A3B8", points: -20, visitMsg: "STUCK IN PAST! -20", conquered: true, frozenProp: "lollipop", frozenTag: "CANDY" },
   { name: "NIGHT LOUNGE", roof: "#4338CA", wall: "#1E1B4B", accent: "#FACC15", points: -50, visitMsg: "DISTRACTED! -50", frozenProp: "cash", frozenTag: "LOUNGE", spawnsDistraction: "stroller" },
   { name: "VIP STRIP CLUB", roof: "#DB2777", wall: "#831843", accent: "#38E0FF", points: -75, visitMsg: "VIP TRAP! -75", frozenProp: "cash", frozenTag: "VIP CLUB" },
+  { name: "GROCERY MARKET", roof: "#16A34A", wall: "#14532D", accent: "#FDE047", points: 30, visitMsg: "NOURISHED! +30", spawnsGuide: "foodbag" },
 ];
 
 const ST_CHURCH: StoreDef = { name: "MEGA-CHURCH", roof: "#6D28D9", wall: "#3B0764", accent: "#FDE68A", points: -90, visitMsg: "BLIND DOGMA! -90", frozenProp: "moneybag", frozenTag: "DOGMA", spawnsDistraction: "admirer", endlessTitle: "ENDLESS HIGHWAY: BLIND RELIGION" };
@@ -317,6 +340,7 @@ interface StoreInstance {
   spawnedFrozen: boolean;
   spawnedMover: boolean;
   loopBack?: boolean; // covert Teenage-stage loop-back trap (no visual difference!)
+  escapeExit?: boolean; // luminous merge-back ramp on the Endless Losing Highway
 }
 
 type ObstacleKind =
@@ -470,6 +494,12 @@ interface GameEngine {
   wrongRouteOcean: boolean;
   stageBannerText: string;
   stageBannerTimer: number;
+  lifeDrainAcc: number;
+  lifeGateHold: boolean;
+  familyGap: number;
+  familyCaught: boolean;
+  familyDrainAcc: number;
+  drivewayEscape: boolean;
 }
 
 const LOOPBACK_TEEN: ReadonlySet<string> = new Set([
@@ -641,10 +671,12 @@ function startStorePullIn(eng: GameEngine, store: StoreInstance, autoPlay: boole
   eng.drivewayPoints = store.def.points;
   eng.drivewayMsg = store.def.visitMsg + (storefrontTagline(store.def.name) ? " • " + storefrontTagline(store.def.name) : "");
   eng.drivewayLoopBack = !!store.loopBack && !eng.losing && !autoPlay;
+  eng.drivewayEscape = !!store.escapeExit && eng.losing;
   eng.drivewaySide = store.side;
   eng.outcomeCard = null;
-  eng.bannerText =
-    eng.drivewayLoopBack && isEndlessHighwayEntrance(eng.stage, store.loopBack)
+  eng.bannerText = eng.drivewayEscape
+    ? "MERGING BACK TO YOUR LANE..."
+    : eng.drivewayLoopBack && isEndlessHighwayEntrance(eng.stage, store.loopBack)
       ? eng.stage === "yacht"
         ? "STEERING INTO THE SIDE CHANNEL..."
         : "STEERING ONTO THE SIDE HIGHWAY..."
@@ -708,12 +740,115 @@ function tierFromPoints(pts: number): CarTier {
   return "beater";
 }
 
-function tierLabel(stage: StageMode, tier: CarTier): string {
-  if (stage === "kid") return "Kid Bike";
-  if (stage === "yacht") return "Luxury Yacht";
-  if (tier === "supercar") return "Dream Supercar";
-  if (tier === "coupe") return "Street Coupe";
-  return "Starter Beater";
+function tierLabel(stage: StageMode, _tier: CarTier): string {
+  return vehicleLabelForStage(stage);
+}
+
+function escapeStoreDef(index: number, stage: StageMode): StoreDef {
+  const name = escapeSignName(index, stage);
+  return {
+    name,
+    roof: "#047857",
+    wall: "#064E3B",
+    accent: "#6EE7B7",
+    points: 0,
+    visitMsg: ESCAPE_CALLOUT,
+  };
+}
+
+function holdLifeGate(eng: GameEngine): boolean {
+  if (meetsLifeGate(eng.stage, eng.lifePoints)) {
+    eng.lifeGateHold = false;
+    return false;
+  }
+  eng.lifeGateHold = true;
+  eng.stageTime = Math.min(eng.stageTime, stageDuration(eng.stage));
+  eng.bannerText = lifeGateMessage(eng.stage);
+  eng.bannerColor = "#FB7185";
+  eng.bannerTimer = Math.max(eng.bannerTimer, 2.4);
+  return true;
+}
+
+function updateFamilyChase(eng: GameEngine, dt: number, lingering: boolean): void {
+  if (eng.kidsCount <= 0) {
+    eng.familyCaught = false;
+    return;
+  }
+  const moving = eng.speedMult >= 0.62 && eng.drivewayPhase === "none" && !lingering;
+  eng.familyGap = familyCatchClosesGap({
+    gap: eng.familyGap,
+    moving,
+    lingering: lingering || eng.drivewayPhase !== "none" || eng.speedMult < 0.62,
+    dt,
+  });
+  if (familyHasCaughtUp(eng.familyGap)) {
+    if (!eng.familyCaught) {
+      eng.bannerText = FAMILY_CAUGHT_CALLOUT;
+      eng.bannerColor = "#FB7185";
+      eng.bannerTimer = 2.6;
+    }
+    eng.familyCaught = true;
+  } else if (eng.familyCaught && familyHasEscaped(eng.familyGap, moving, lingering)) {
+    eng.familyCaught = false;
+  }
+  if (eng.familyCaught) {
+    eng.familyDrainAcc += familyDrainPerSecond(eng.kidsCount) * dt;
+    const whole = Math.floor(eng.familyDrainAcc);
+    if (whole > 0) {
+      eng.familyDrainAcc -= whole;
+      eng.lifePoints = Math.max(0, eng.lifePoints - whole);
+    }
+  }
+}
+
+function feedFamilyChase(eng: GameEngine): void {
+  if (eng.kidsCount <= 0) return;
+  eng.familyGap = FAMILY_START_GAP;
+  eng.familyCaught = false;
+  eng.familyDrainAcc = 0;
+}
+
+function restoreFromEndless(eng: GameEngine, snap: RescueSnapshot | null): void {
+  if (snap) {
+    eng.stage = snap.stage;
+    eng.stageTime = snap.stageTime;
+    eng.carTier = snap.carTier;
+    eng.health = snap.health;
+    eng.kidsCount = snap.kidsCount;
+    eng.rank = snap.rank;
+    eng.trusts = snap.trusts;
+    eng.orbs = snap.orbs;
+    eng.upgrades = { ...snap.upgrades };
+    eng.yachtT = snap.yachtT;
+    eng.bossActive = snap.bossActive;
+    eng.bossT = snap.bossT;
+  }
+  eng.losing = false;
+  eng.losingElapsed = 0;
+  eng.stores = [];
+  eng.obstacles = [];
+  eng.storeCursor = 0;
+  eng.storeDistAcc = 175;
+  eng.hazardDistAcc = 0;
+  eng.drivewayPhase = "none";
+  eng.drivewayPause = 0;
+  eng.drivewayLoopBack = false;
+  eng.drivewayEscape = false;
+  eng.outcomeCard = null;
+  eng.lane = 1;
+  eng.playerX = laneCenter(1);
+  eng.invuln = 1.2;
+  eng.bannerText = ESCAPE_CALLOUT;
+  eng.bannerColor = "#4ADE80";
+  eng.bannerTimer = 2.8;
+  eng.floats.push({
+    text: ESCAPE_CALLOUT,
+    x: CW / 2,
+    y: 345,
+    color: "#4ADE80",
+    life: 1.8,
+    maxLife: 1.8,
+  });
 }
 
 function makeFreshEngine(startStage: StageMode = "kid", startPts?: number): GameEngine {
@@ -830,6 +965,12 @@ function makeFreshEngine(startStage: StageMode = "kid", startPts?: number): Game
     wrongRouteOcean: false,
     stageBannerText: "",
     stageBannerTimer: 0,
+    lifeDrainAcc: 0,
+    lifeGateHold: false,
+    familyGap: FAMILY_START_GAP,
+    familyCaught: false,
+    familyDrainAcc: 0,
+    drivewayEscape: false,
   };
 }
 
@@ -887,6 +1028,12 @@ function sendToStageStartingLine(eng: GameEngine): void {
   eng.outcomeCard = null;
   eng.stageResetTimer = 0;
   eng.losingElapsed = 0;
+  eng.lifeDrainAcc = 0;
+  eng.lifeGateHold = false;
+  eng.familyCaught = false;
+  eng.familyGap = FAMILY_START_GAP;
+  eng.familyDrainAcc = 0;
+  eng.drivewayEscape = false;
 }
 
 function drawRoundedRect(
@@ -2494,7 +2641,7 @@ function drawSidewalkLife(
       let blocked = false;
       for (const st of eng.stores) {
         if ((st.side === "left" ? -1 : 1) !== side) continue;
-        const clearZ = isEndlessHighwayEntrance(eng.stage, st.loopBack) ? ENDLESS_RAMP_CLEAR_Z : undefined;
+        const clearZ = st.escapeExit || isEndlessHighwayEntrance(eng.stage, st.loopBack) ? ENDLESS_RAMP_CLEAR_Z : undefined;
         if (clearZ ? Math.abs(z - toWorldZ(st.y)) < clearZ : drivewayBlocksPedestrian(z, toWorldZ(st.y))) {
           blocked = true;
           break;
@@ -2758,6 +2905,66 @@ function drawEndlessSideHighway(
     side
   );
   if (!st.visited) drawFarSideStopCue(ctx, side, z, camX, shakeX, st.def.accent || SIDE_STOP_GLOW);
+}
+
+function drawEscapeRamp(
+  ctx: CanvasRenderingContext2D,
+  st: StoreInstance,
+  z: number,
+  stage: StageMode,
+  camX: number,
+  shakeX: number
+) {
+  if (z < -90 || z > Z_MAX - 10) return;
+  const side = st.side === "left" ? -1 : 1;
+  const ocean = stage === "yacht";
+  const inner = side * ROAD_HALF_3D;
+  const outer = endlessSideHighwayOuterX(side);
+  const zN = z - ENDLESS_SIDE_HIGHWAY_HALF_Z;
+  const zF = z + ENDLESS_SIDE_HIGHWAY_HALF_Z;
+  const glow = "#4ADE80";
+
+  drawSideStopBeacon(ctx, side, z, camX, shakeX, glow);
+  ctx.fillStyle = ocean ? "#CCFBF1" : "#D1FAE5";
+  quadPath(
+    ctx,
+    project3D(inner, 0, zF + 36, camX, shakeX),
+    project3D(outer + side * 28, 0, zF + 114, camX, shakeX),
+    project3D(outer + side * 28, 0, zN - 30, camX, shakeX),
+    project3D(inner, 0, zN - 36, camX, shakeX)
+  );
+  ctx.fill();
+  ctx.fillStyle = ocean ? "#5EEAD4" : "#34D399";
+  quadPath(
+    ctx,
+    project3D(inner, 0, zF, camX, shakeX),
+    project3D(outer, 0, zF + 78, camX, shakeX),
+    project3D(outer, 0, zN, camX, shakeX),
+    project3D(inner, 0, zN, camX, shakeX)
+  );
+  ctx.fill();
+  drawGlowingLaneEdge(
+    ctx,
+    project3D(inner, 0, zN, camX, shakeX),
+    project3D(outer, 0, zN, camX, shakeX),
+    "#ECFDF5",
+    5.4
+  );
+  if (!st.visited) {
+    drawAnimatedEntryChevrons(ctx, side, inner, outer, z, camX, shakeX, glow);
+  }
+  const sign = project3D(side * (ROAD_HALF_3D + 78), 150, z + 8, camX, shakeX);
+  drawLuminousMarquee(
+    ctx,
+    storefrontName(st.def.name),
+    sign.sx,
+    sign.sy,
+    Math.max(sign.scale, 0.55),
+    glow,
+    ocean ? "MERGE BACK" : "BETTER CHOICE",
+    side
+  );
+  if (!st.visited) drawFarSideStopCue(ctx, side, z, camX, shakeX, glow);
 }
 
 type StoreMaterial = "brick" | "stone" | "stucco";
@@ -5424,6 +5631,181 @@ function draw3DPlayerCarRear(
   ctx.restore();
 }
 
+function drawStageVehicleRear(
+  ctx: CanvasRenderingContext2D,
+  stage: StageMode,
+  sx: number,
+  sy: number,
+  coupeColor: string,
+  upgrades: Upgrades,
+  lift: number
+) {
+  const kind = vehicleKindForStage(stage);
+  if (kind === "young-sedan") drawYoungSedanRear(ctx, sx, sy, upgrades, lift);
+  else if (kind === "executive-suv") drawAdultSuvRear(ctx, sx, sy, upgrades, lift);
+  else draw3DPlayerCarRear(ctx, sx, sy, "coupe", coupeColor || "#F97316", upgrades, lift);
+}
+
+function drawYoungSedanRear(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  upgrades: Upgrades,
+  lift: number
+) {
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.scale(1.28, 1.28);
+  ctx.translate(0, -lift / 1.28);
+  fillEll(ctx, 0, 8, 96, 16, "rgba(6,8,20,0.55)");
+  const body = "#2563EB";
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = "#111827";
+    drawRoundedRect(ctx, s < 0 ? -78 : 58, -30, 20, 34, 5);
+    ctx.fill();
+  }
+  ctx.fillStyle = body;
+  ctx.strokeStyle = "#93C5FD";
+  ctx.lineWidth = 2;
+  drawRoundedRect(ctx, -70, -54, 140, 48, 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.moveTo(-58, -52);
+  ctx.lineTo(-42, -98);
+  ctx.lineTo(42, -98);
+  ctx.lineTo(58, -52);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#1E3A8A";
+  ctx.beginPath();
+  ctx.moveTo(-48, -56);
+  ctx.lineTo(-36, -92);
+  ctx.lineTo(36, -92);
+  ctx.lineTo(48, -56);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#DBEAFE";
+  ctx.fillRect(-2, -92, 4, 36);
+  ctx.fillStyle = "#F87171";
+  drawRoundedRect(ctx, -64, -42, 28, 8, 3);
+  ctx.fill();
+  drawRoundedRect(ctx, 36, -42, 28, 8, 3);
+  ctx.fill();
+  ctx.fillStyle = "#F8FAFC";
+  drawRoundedRect(ctx, -18, -32, 36, 13, 3);
+  ctx.fill();
+  ctx.fillStyle = "#0F172A";
+  ctx.font = "900 8px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("SEDAN", 0, -23);
+  if (upgrades.bumperGuard) {
+    ctx.strokeStyle = "#E2E8F0";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(-70, -8);
+    ctx.lineTo(70, -8);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawAdultSuvRear(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  upgrades: Upgrades,
+  lift: number
+) {
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.scale(1.34, 1.34);
+  ctx.translate(0, -lift / 1.34);
+  fillEll(ctx, 0, 8, 104, 18, "rgba(6,8,20,0.58)");
+  const body = "#0F172A";
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = "#020617";
+    drawRoundedRect(ctx, s < 0 ? -84 : 62, -34, 22, 40, 6);
+    ctx.fill();
+  }
+  ctx.fillStyle = body;
+  ctx.strokeStyle = "#FDE68A";
+  ctx.lineWidth = 2.2;
+  drawRoundedRect(ctx, -76, -62, 152, 58, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#1E293B";
+  drawRoundedRect(ctx, -62, -112, 124, 54, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#334155";
+  drawRoundedRect(ctx, -54, -104, 108, 28, 6);
+  ctx.fill();
+  ctx.strokeStyle = "#FACC15";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-58, -114);
+  ctx.lineTo(58, -114);
+  ctx.stroke();
+  ctx.fillStyle = "#FCA5A5";
+  drawRoundedRect(ctx, -70, -48, 22, 14, 3);
+  ctx.fill();
+  drawRoundedRect(ctx, 48, -48, 22, 14, 3);
+  ctx.fill();
+  ctx.fillStyle = "#F8FAFC";
+  drawRoundedRect(ctx, -20, -34, 40, 14, 3);
+  ctx.fill();
+  ctx.fillStyle = "#0F172A";
+  ctx.font = "900 8px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("SUV", 0, -24);
+  if (upgrades.bumperGuard) {
+    ctx.strokeStyle = "#E2E8F0";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(-76, -8);
+    ctx.lineTo(76, -8);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFamilyChaseGroup(
+  ctx: CanvasRenderingContext2D,
+  eng: GameEngine,
+  playerWorldX: number,
+  camX: number,
+  shakeX: number
+) {
+  if (eng.kidsCount <= 0) return;
+  const n = Math.max(1, Math.min(6, eng.kidsCount));
+  const z = eng.familyCaught ? -12 : -20;
+  const p = project3D(playerWorldX, 0, z, camX, shakeX);
+  if (p.scale < 0.12) return;
+  const sy = Math.min(p.sy, CH - 78);
+  ctx.save();
+  ctx.translate(p.sx, sy);
+  ctx.scale(Math.max(0.92, p.scale) * 1.35, Math.max(0.92, p.scale) * 1.35);
+  fillEll(ctx, 0, 4, 46 + n * 16, 10, "rgba(0,0,0,0.34)");
+  ctx.save();
+  ctx.translate(0, -8);
+  ctx.scale(1.15, 1.15);
+  drawNpc(ctx, "mama", eng.time * 1.4, 1);
+  ctx.restore();
+  for (let i = 0; i < n; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const off = 34 + Math.floor(i / 2) * 30;
+    ctx.save();
+    ctx.translate(side * off, 2);
+    ctx.scale(0.7, 0.7);
+    drawKidChaser(ctx, i, eng.time * 1.6);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 
 // Dramatic curved Loop-Back Highway transition (covert trap reveal)
 // Young Adult finale: 2-lane fork. LEFT = flashing neon lures (decoy), RIGHT = quiet disciplined path.
@@ -5903,6 +6285,12 @@ export default function StayInYourLaneGame() {
     losingTitle: string;
     kids: number;
     familyDrain: boolean;
+    familyHud: string;
+    lifeTarget: number;
+    lifeHud: string;
+    lifeProgress: number;
+    lowLife: boolean;
+    lifeGateHold: boolean;
     debt: boolean;
     rank: string;
     health: number;
@@ -5936,6 +6324,12 @@ export default function StayInYourLaneGame() {
     losingTitle: "ENDLESS LOSING PATH",
     kids: 0,
     familyDrain: false,
+    familyHud: "",
+    lifeTarget: 100,
+    lifeHud: "LIFE POINTS: 100 / 100",
+    lifeProgress: 1,
+    lowLife: false,
+    lifeGateHold: false,
     debt: false,
     rank: "Rising Adult",
     health: 100,
@@ -6018,7 +6412,13 @@ export default function StayInYourLaneGame() {
       losing: eng.losing,
       losingTitle: eng.losingTitle,
       kids: eng.kidsCount,
-      familyDrain: eng.obstacles.some((o) => o.kind === "chaser" && !o.triggered && o.y > 0 && o.y < PLAYER_Y + 60),
+      familyDrain: eng.familyCaught,
+      familyHud: familyHudLabel(eng.kidsCount, eng.familyGap, eng.familyCaught),
+      lifeTarget: stageLifeTarget(eng.stage),
+      lifeHud: lifeHudLabel(eng.lifePoints, eng.stage),
+      lifeProgress: lifeProgress(eng.lifePoints, eng.stage),
+      lowLife: isLowLifePoints(eng.stage, eng.lifePoints),
+      lifeGateHold: eng.lifeGateHold,
       debt: eng.debtTimer > 0,
       rank: eng.rank,
       health: Math.round(eng.health),
@@ -6121,8 +6521,11 @@ export default function StayInYourLaneGame() {
             eng.drivewayPoints = store.def.points;
             eng.drivewayMsg = store.def.visitMsg + (storefrontTagline(store.def.name) ? " • " + storefrontTagline(store.def.name) : "");
             eng.drivewayLoopBack = !!store.loopBack && !eng.losing && !autoPlayRef.current;
+            eng.drivewayEscape = !!store.escapeExit && eng.losing;
             eng.drivewaySide = "left";
-            eng.bannerText = eng.drivewayLoopBack && isEndlessHighwayEntrance(eng.stage, store.loopBack)
+            eng.bannerText = eng.drivewayEscape
+              ? "MERGING BACK TO YOUR LANE..."
+              : eng.drivewayLoopBack && isEndlessHighwayEntrance(eng.stage, store.loopBack)
               ? eng.stage === "yacht"
                 ? "STEERING INTO THE SIDE CHANNEL..."
                 : "STEERING ONTO THE SIDE HIGHWAY..."
@@ -6165,8 +6568,11 @@ export default function StayInYourLaneGame() {
             eng.drivewayPoints = store.def.points;
             eng.drivewayMsg = store.def.visitMsg + (storefrontTagline(store.def.name) ? " • " + storefrontTagline(store.def.name) : "");
             eng.drivewayLoopBack = !!store.loopBack && !eng.losing && !autoPlayRef.current;
+            eng.drivewayEscape = !!store.escapeExit && eng.losing;
             eng.drivewaySide = "right";
-            eng.bannerText = eng.drivewayLoopBack && isEndlessHighwayEntrance(eng.stage, store.loopBack)
+            eng.bannerText = eng.drivewayEscape
+              ? "MERGING BACK TO YOUR LANE..."
+              : eng.drivewayLoopBack && isEndlessHighwayEntrance(eng.stage, store.loopBack)
               ? eng.stage === "yacht"
                 ? "STEERING INTO THE SIDE CHANNEL..."
                 : "STEERING ONTO THE SIDE HIGHWAY..."
@@ -6570,6 +6976,22 @@ export default function StayInYourLaneGame() {
           trapLureOnRoad: eng.obstacles.some(
             (o) => (o.lureEntrance || o.kind === "frozen") && o.x > ROAD_X0 && o.x < ROAD_X0 + ROAD_W,
           ),
+          lifeTarget: stageLifeTarget(eng.stage),
+          lifeHud: lifeHudLabel(eng.lifePoints, eng.stage),
+          lifeGateHold: eng.lifeGateHold,
+          forkActive: eng.forkActive,
+          teenForkActive: eng.teenForkActive,
+          youngForkActive: eng.youngForkActive,
+          bossActive: eng.bossActive,
+          vehicleLabel: vehicleLabelForStage(eng.stage),
+          vehicleKind: vehicleKindForStage(eng.stage),
+          kidsCount: eng.kidsCount,
+          familyGap: eng.familyGap,
+          familyCaught: eng.familyCaught,
+          familyHud: familyHudLabel(eng.kidsCount, eng.familyGap, eng.familyCaught),
+          escapeRamp: eng.stores.some((st) => st.escapeExit && !st.visited),
+          escapeRampName: eng.stores.find((st) => st.escapeExit && !st.visited)?.def.name ?? "",
+          escapeRampY: eng.stores.find((st) => st.escapeExit && !st.visited)?.y ?? 0,
         };
       },
       forceDistantSigns: (stage: StageMode = "kid") => {
@@ -6828,6 +7250,160 @@ export default function StayInYourLaneGame() {
         eng.obstacles = [];
         syncHudNow();
       },
+      forceStage: (stage: StageMode = "kid") => {
+        const eng = engineRef.current;
+        phaseRef.current = "playing";
+        setPhase("playing");
+        eng.countdownActive = false;
+        eng.bankruptHold = false;
+        eng.wrongRouteHold = false;
+        eng.stageResetTimer = 0;
+        eng.stage = stage;
+        eng.stageTime = 4;
+        eng.lifePoints = Math.max(stageStartingPoints(stage), stageLifeTarget(stage));
+        eng.losing = false;
+        eng.losingElapsed = 0;
+        eng.lifeGateHold = false;
+        eng.yachtT = stage === "yacht" ? 8 : eng.yachtT;
+        eng.kidsCount = stage === "young" || stage === "adult" || stage === "yacht" ? Math.max(1, eng.kidsCount) : eng.kidsCount;
+        eng.familyGap = FAMILY_START_GAP;
+        eng.familyCaught = false;
+        eng.lane = 1;
+        eng.playerX = laneCenter(1);
+        eng.drivewayPhase = "none";
+        eng.stores = [];
+        eng.obstacles = [];
+        eng.forkActive = false;
+        eng.teenForkActive = false;
+        eng.youngForkActive = false;
+        eng.bossActive = false;
+        eng.bannerTimer = 0;
+        eng.stageBannerTimer = 0;
+        syncHudNow();
+      },
+      forceLifeGate: (stage: StageMode = "kid") => {
+        const eng = engineRef.current;
+        phaseRef.current = "playing";
+        setPhase("playing");
+        eng.countdownActive = false;
+        eng.stage = stage;
+        eng.stageTime = stageDuration(stage);
+        eng.lifePoints = Math.max(1, stageLifeTarget(stage) - 25);
+        eng.losing = false;
+        eng.lifeGateHold = false;
+        eng.forkActive = false;
+        eng.teenForkActive = false;
+        eng.youngForkActive = false;
+        eng.bossActive = false;
+        eng.yachtT = stage === "yacht" ? 8 : eng.yachtT;
+        eng.drivewayPhase = "none";
+        eng.lane = 1;
+        eng.playerX = laneCenter(1);
+        syncHudNow();
+      },
+      forceRechargeStop: () => {
+        const eng = engineRef.current;
+        phaseRef.current = "playing";
+        setPhase("playing");
+        eng.countdownActive = false;
+        eng.stage = "kid";
+        eng.lifePoints = 40;
+        eng.losing = false;
+        eng.lane = 3;
+        eng.playerX = laneCenter(3);
+        eng.drivewayPhase = "none";
+        eng.outcomeCard = null;
+        eng.stores = [
+          {
+            id: eng.nextStoreId++,
+            side: "right",
+            y: PLAYER_Y - 28,
+            def: RIGHT_KID_STORES.find((d) => d.name === "FAST FOOD") ?? RIGHT_KID_STORES[2],
+            visited: false,
+            spawnedFrozen: false,
+            spawnedMover: true,
+            loopBack: false,
+          },
+        ];
+        eng.obstacles = [];
+        syncHudNow();
+      },
+      forceFamilyChase: (kids = 1, caught = false) => {
+        const eng = engineRef.current;
+        phaseRef.current = "playing";
+        setPhase("playing");
+        eng.countdownActive = false;
+        eng.stage = "young";
+        eng.stageTime = 6;
+        eng.lifePoints = 320;
+        eng.losing = false;
+        eng.kidsCount = Math.max(1, Math.min(6, kids));
+        eng.familyGap = caught ? 48 : 160;
+        eng.familyCaught = caught;
+        eng.familyDrainAcc = 0;
+        eng.lane = 1;
+        eng.playerX = laneCenter(1);
+        eng.drivewayPhase = "none";
+        eng.stores = [];
+        eng.obstacles = [];
+        eng.bannerTimer = 0;
+        syncHudNow();
+      },
+      forceEscapeRamp: (stage: StageMode = "kid") => {
+        const eng = engineRef.current;
+        phaseRef.current = "playing";
+        setPhase("playing");
+        eng.countdownActive = false;
+        eng.wrongRouteHold = false;
+        eng.stage = stage === "yacht" ? "yacht" : "teen";
+        eng.yachtT = stage === "yacht" ? 8 : eng.yachtT;
+        eng.lifePoints = Math.max(eng.lifePoints, stageStartingPoints(stage));
+        eng.losing = true;
+        eng.losingTitle = stage === "yacht" ? "ENDLESS OCEAN: BAD INVESTMENTS" : "ENDLESS LOSING PATH";
+        eng.losingElapsed = 8;
+        eng.kidsCount = stage === "young" || stage === "adult" || stage === "yacht" ? 1 : 0;
+        eng.familyCaught = false;
+        eng.familyGap = FAMILY_START_GAP;
+        eng.familyDrainAcc = 0;
+        eng.bannerText = "";
+        eng.bannerTimer = 0;
+        eng.lane = 3;
+        eng.playerX = laneCenter(3);
+        eng.speedMult = 1;
+        eng.storeDistAcc = 0;
+        eng.drivewayPhase = "none";
+        eng.drivewayEscape = false;
+        eng.outcomeCard = null;
+        preLosingRef.current = {
+          stage,
+          stageTime: 8,
+          carTier: eng.carTier,
+          health: eng.health,
+          kidsCount: eng.kidsCount,
+          rank: eng.rank,
+          trusts: eng.trusts,
+          orbs: eng.orbs,
+          upgrades: { ...eng.upgrades },
+          yachtT: stage === "yacht" ? 8 : eng.yachtT,
+          bossActive: false,
+          bossT: 0,
+        };
+        eng.stores = [
+          {
+            id: eng.nextStoreId++,
+            side: "right",
+            y: STORE_SPAWN_RIGHT_Y,
+            def: escapeStoreDef(0, stage),
+            visited: false,
+            spawnedFrozen: true,
+            spawnedMover: true,
+            loopBack: false,
+            escapeExit: true,
+          },
+        ];
+        eng.obstacles = [];
+        syncHudNow();
+      },
     };
     (window as Window & { __siyl?: typeof api }).__siyl = api;
     return () => {
@@ -7020,6 +7596,7 @@ export default function StayInYourLaneGame() {
             fl.life -= dt;
           }
           eng.floats = eng.floats.filter((f) => f.life > 0);
+          updateFamilyChase(eng, dt, true);
 
           if (eng.drivewayPause <= 0) {
             if (eng.drivewayPhase === "entering" && eng.drivewayLoopBack) {
@@ -7104,10 +7681,15 @@ export default function StayInYourLaneGame() {
               eng.invuln = 1.4;
               armCountdown(eng, MISTAKE_BANNER);
               syncHudNow();
+            } else if (eng.drivewayPhase === "entering" && eng.drivewayEscape) {
+              restoreFromEndless(eng, preLosingRef.current);
+              preLosingRef.current = null;
+              syncHudNow();
             } else if (eng.drivewayPhase === "entering") {
               eng.drivewayPhase = "reveal";
               eng.drivewayPause = OUTCOME_CARD_SECONDS;
               eng.lifePoints = Math.max(0, eng.lifePoints + eng.drivewayPoints);
+              if (isFamilyFeedStop(eng.drivewayStoreName)) feedFamilyChase(eng);
               if (eng.stage !== "kid") eng.carTier = tierFromPoints(eng.lifePoints);
               if (eng.losing && eng.drivewayPoints < 0) eng.drainRate = Math.min(16, eng.drainRate + 1.5);
               if (eng.stage === "yacht" && eng.drivewayPoints > 0) eng.trusts += 1;
@@ -7265,13 +7847,18 @@ export default function StayInYourLaneGame() {
           );
         }
 
+        if (eng.lifeGateHold && meetsLifeGate(eng.stage, eng.lifePoints)) eng.lifeGateHold = false;
+        if (eng.lifeGateHold) eng.stageTime = Math.min(eng.stageTime, stageDuration(eng.stage));
+
         if (eng.stage === "kid" && !eng.forkActive && eng.stageTime >= KID_DURATION) {
-          eng.forkActive = true;
-          eng.forkY = -240;
-          eng.forkResolved = false;
-          eng.bannerText = "A FORK IN THE ROAD — WHICH WAY WILL YOU GO?";
-          eng.bannerColor = "#FDE047";
-          eng.bannerTimer = 3.0;
+          if (!holdLifeGate(eng)) {
+            eng.forkActive = true;
+            eng.forkY = -240;
+            eng.forkResolved = false;
+            eng.bannerText = "A FORK IN THE ROAD — WHICH WAY WILL YOU GO?";
+            eng.bannerColor = "#FDE047";
+            eng.bannerTimer = 3.0;
+          }
         } else if (eng.stage === "bridge" && eng.stageTime >= BRIDGE_DURATION) {
           eng.stage = "teen";
           eng.stageTime = 0;
@@ -7298,49 +7885,57 @@ export default function StayInYourLaneGame() {
           armStageCrossing(eng, "young", soundOnRef.current);
           interstitialRef.current("next", "stage-young");
         } else if (eng.stage === "young" && !eng.losing && !eng.youngForkActive && eng.stageTime >= YOUNG_DURATION) {
-          eng.youngForkActive = true;
-          eng.youngForkY = -250;
-          eng.youngForkResolved = false;
-          eng.bannerText = "2-LANE FORK — LEFT OR RIGHT? THE FLASHY LANE ISN'T ALWAYS WORTH IT!";
-          eng.bannerColor = "#FACC15";
-          eng.bannerTimer = 3.4;
+          if (!holdLifeGate(eng)) {
+            eng.youngForkActive = true;
+            eng.youngForkY = -250;
+            eng.youngForkResolved = false;
+            eng.bannerText = "2-LANE FORK — LEFT OR RIGHT? THE FLASHY LANE ISN'T ALWAYS WORTH IT!";
+            eng.bannerColor = "#FACC15";
+            eng.bannerTimer = 3.4;
+          }
         } else if (eng.stage === "yacht" && !eng.losing && !eng.bossActive && eng.stageTime >= OCEAN_DURATION) {
-          eng.bossActive = true;
-          eng.bossT = 0;
-          eng.bossDist = 0;
-          eng.orbs = 0;
-          eng.bossHit = 0;
-          eng.bossDefeat = 0;
-          eng.bannerText = "THE CLOCK OF TIME — FATHER TIME & THE LEGACY STORM APPROACH!";
-          eng.bannerColor = "#FB7185";
-          eng.bannerTimer = 4;
-          eng.floats.push({ text: "FINAL BOSS!", x: CW / 2, y: 345, color: "#FB7185", life: 1.8, maxLife: 1.8 });
+          if (!holdLifeGate(eng)) {
+            eng.bossActive = true;
+            eng.bossT = 0;
+            eng.bossDist = 0;
+            eng.orbs = 0;
+            eng.bossHit = 0;
+            eng.bossDefeat = 0;
+            eng.bannerText = "THE CLOCK OF TIME — FATHER TIME & THE LEGACY STORM APPROACH!";
+            eng.bannerColor = "#FB7185";
+            eng.bannerTimer = 4;
+            eng.floats.push({ text: "FINAL BOSS!", x: CW / 2, y: 345, color: "#FB7185", life: 1.8, maxLife: 1.8 });
+          }
         } else if (eng.stage === "adult" && !eng.losing && !eng.youngForkActive && eng.stageTime >= ADULT_DURATION) {
-          eng.youngForkActive = true;
-          eng.youngForkY = -250;
-          eng.youngForkResolved = false;
-          eng.bannerText = "COASTAL CROSSROADS — LEFT OR RIGHT? THE MARINA PIER LEADS TO YOUR YACHT!";
-          eng.bannerColor = "#38E0FF";
-          eng.bannerTimer = 3.6;
+          if (!holdLifeGate(eng)) {
+            eng.youngForkActive = true;
+            eng.youngForkY = -250;
+            eng.youngForkResolved = false;
+            eng.bannerText = "COASTAL CROSSROADS — LEFT OR RIGHT? THE MARINA PIER LEADS TO YOUR YACHT!";
+            eng.bannerColor = "#38E0FF";
+            eng.bannerTimer = 3.6;
+          }
         } else if (eng.stage === "teen" && !eng.losing && !eng.teenForkActive && eng.stageTime >= TEEN_DURATION) {
-          eng.teenForkActive = true;
-          eng.teenForkY = -250;
-          eng.teenForkResolved = false;
-          eng.bannerText = "3-WAY FORK — LEFT, STRAIGHT OR RIGHT? THE LOUDEST WAY ISN'T ALWAYS RIGHT!";
-          eng.bannerColor = "#FACC15";
-          eng.bannerTimer = 3.4;
+          if (!holdLifeGate(eng)) {
+            eng.teenForkActive = true;
+            eng.teenForkY = -250;
+            eng.teenForkResolved = false;
+            eng.bannerText = "3-WAY FORK — LEFT, STRAIGHT OR RIGHT? THE LOUDEST WAY ISN'T ALWAYS RIGHT!";
+            eng.bannerColor = "#FACC15";
+            eng.bannerTimer = 3.4;
+          }
         }
 
         if (
           (eng.stage === "kid" || eng.stage === "teen" || eng.stage === "young" || eng.stage === "adult" || eng.stage === "yacht") &&
-          (eng.stage !== "yacht" || (!eng.bossActive && !(!eng.losing && eng.stageTime > OCEAN_DURATION - 3.6))) &&
+          (eng.stage !== "yacht" || (!eng.bossActive && (eng.lifeGateHold || !(!eng.losing && eng.stageTime > OCEAN_DURATION - 3.6)))) &&
           !eng.forkActive &&
           !eng.goalActive &&
           !eng.teenForkActive &&
           !eng.youngForkActive &&
-          !(eng.stage === "teen" && !eng.losing && eng.stageTime > TEEN_DURATION - 3.9) &&
-          !(eng.stage === "young" && !eng.losing && eng.stageTime > YOUNG_DURATION - 4.6) &&
-          !(eng.stage === "adult" && !eng.losing && eng.stageTime > ADULT_DURATION - 4.6)
+          !(eng.stage === "teen" && !eng.losing && !eng.lifeGateHold && eng.stageTime > TEEN_DURATION - 3.9) &&
+          !(eng.stage === "young" && !eng.losing && !eng.lifeGateHold && eng.stageTime > YOUNG_DURATION - 4.6) &&
+          !(eng.stage === "adult" && !eng.losing && !eng.lifeGateHold && eng.stageTime > ADULT_DURATION - 4.6)
         ) {
           eng.storeDistAcc += roadStep;
           if (eng.storeDistAcc >= 250) {
@@ -7374,6 +7969,7 @@ export default function StayInYourLaneGame() {
                 ? RIGHT_ADULT
                 : RIGHT_TEEN_STORES;
             const earlyCalm = !eng.losing && stageWithin(eng) < 0.16;
+            const preferGood = !eng.losing && (earlyCalm || eng.lifeGateHold || eng.storeCursor % 2 === 0);
             const goodIdx = (list: readonly StoreDef[], from: number) => {
               for (let k = 0; k < list.length; k++) {
                 const i = (from + k) % list.length;
@@ -7382,7 +7978,7 @@ export default function StayInYourLaneGame() {
               }
               return from % list.length;
             };
-            const idx = earlyCalm ? goodIdx(leftList, eng.storeCursor) : eng.storeCursor % leftList.length;
+            const idx = preferGood ? goodIdx(leftList, eng.storeCursor) : eng.storeCursor % leftList.length;
             eng.storeCursor += 1;
 
             const leftStore: StoreInstance = {
@@ -7398,11 +7994,19 @@ export default function StayInYourLaneGame() {
               id: eng.nextStoreId++,
               side: "right",
               y: STORE_SPAWN_RIGHT_Y,
-              def: rightList[earlyCalm ? goodIdx(rightList, eng.storeCursor - 1) : (eng.storeCursor - 1) % rightList.length],
+              def: rightList[preferGood || eng.lifeGateHold ? goodIdx(rightList, eng.storeCursor - 1) : (eng.storeCursor - 1) % rightList.length],
               visited: false,
               spawnedFrozen: false,
               spawnedMover: false,
             };
+            if (eng.losing) {
+              const escapeStore = eng.storeCursor % 2 === 0 ? leftStore : rightStore;
+              escapeStore.escapeExit = true;
+              escapeStore.loopBack = false;
+              escapeStore.def = escapeStoreDef(eng.storeCursor, eng.stage);
+              escapeStore.spawnedFrozen = true;
+              escapeStore.spawnedMover = true;
+            }
             eng.stores.push(leftStore, rightStore);
 
             // Covertly rotate traps among DISTRACTION stores only (never the helpful
@@ -7564,32 +8168,22 @@ export default function StayInYourLaneGame() {
           }
         }
 
-        // Baby Mama + children chasers (scaled by kidsCount) hunt you across lanes in Young Adult City
-        if (
-          eng.stage === "young" &&
-          !eng.losing &&
-          eng.kidsCount > 0 &&
-          !eng.youngForkActive &&
-          eng.stageTime < YOUNG_DURATION - 4
-        ) {
-          eng.chaserTimer -= dt * pace;
-          if (eng.chaserTimer <= 0) {
-            eng.chaserTimer = Math.max(4.5, 11 - 1.6 * eng.kidsCount);
-            const cl = Math.floor(Math.random() * 4);
-            eng.obstacles.push({
-              id: eng.nextObsId++,
-              kind: "chaser",
-              lane: cl,
-              x: laneCenter(cl),
-              targetX: laneCenter(cl),
-              y: -120,
-              triggered: false,
-              pushDir: 1,
-              kids: eng.kidsCount,
-            });
-            eng.bannerText = "BABY MAMA & " + eng.kidsCount + (eng.kidsCount === 1 ? " KID ARE" : " KIDS ARE") + " CHASING YOU!";
-            eng.bannerColor = "#F9A8D4";
-            eng.bannerTimer = 1.8;
+        // Persistent family chase: mother + exact child count run behind the player.
+        if (eng.kidsCount > 0) {
+          updateFamilyChase(eng, dt, eng.speedMult < 0.62);
+        }
+
+        if (!eng.losing && eng.speedMult > 0.15) {
+          eng.lifeDrainAcc += stageLifeDrain(eng.stage) * dt * pace;
+          const wholeLife = Math.floor(eng.lifeDrainAcc);
+          if (wholeLife > 0) {
+            eng.lifeDrainAcc -= wholeLife;
+            eng.lifePoints = Math.max(0, eng.lifePoints - wholeLife);
+          }
+          if (isLowLifePoints(eng.stage, eng.lifePoints) && eng.bannerTimer <= 0.2) {
+            eng.bannerText = LOW_LIFE_CALLOUT;
+            eng.bannerColor = "#FB7185";
+            eng.bannerTimer = 2.2;
           }
         }
 
@@ -7744,8 +8338,9 @@ export default function StayInYourLaneGame() {
               eng.drivewayPoints = store.def.points;
               eng.drivewayMsg = store.def.visitMsg + (storefrontTagline(store.def.name) ? " • " + storefrontTagline(store.def.name) : "");
             eng.drivewayLoopBack = !!store.loopBack && !eng.losing && !autoPlayRef.current;
+            eng.drivewayEscape = !!store.escapeExit && eng.losing;
               eng.drivewaySide = side;
-              eng.bannerText = "PULLING INTO " + storefrontName(store.def.name) + "...";
+              eng.bannerText = eng.drivewayEscape ? "MERGING BACK TO YOUR LANE..." : "PULLING INTO " + storefrontName(store.def.name) + "...";
               eng.bannerColor = "#38E0FF";
               eng.bannerTimer = 1.0;
             }
@@ -8129,12 +8724,8 @@ export default function StayInYourLaneGame() {
             eng.debtTimer = Math.max(0, eng.debtTimer - dt);
             eng.debtAcc += 6 * dt * pace;
           }
-          const chasing = eng.obstacles.some(
-            (o) => o.kind === "chaser" && !o.triggered && o.y > 0 && o.y < PLAYER_Y + 60
-          );
-          if (chasing) eng.chaseAcc += (1.2 + 0.9 * eng.kidsCount) * dt * pace;
           const wholeDebt = Math.floor(eng.debtAcc);
-          const wholeChase = Math.floor(eng.chaseAcc);
+          const wholeChase = 0;
           if (wholeDebt > 0 || wholeChase > 0) {
             eng.debtAcc -= wholeDebt;
             eng.chaseAcc -= wholeChase;
@@ -8186,10 +8777,15 @@ export default function StayInYourLaneGame() {
         if (eng.goalActive && eng.lifePoints > 0) {
           eng.goalY += roadStep;
           if (eng.goalY >= PLAYER_Y - 10) {
-            eng.lifePoints += 300;
-            syncHudNow();
-            setPhase("victory");
-            phaseRef.current = "victory";
+            if (!meetsLifeGate("yacht", eng.lifePoints)) {
+              holdLifeGate(eng);
+              eng.goalY = PLAYER_Y - 40;
+            } else {
+              eng.lifePoints += 300;
+              syncHudNow();
+              setPhase("victory");
+              phaseRef.current = "victory";
+            }
           }
         }
 
@@ -8345,7 +8941,9 @@ export default function StayInYourLaneGame() {
                 drawQueue.push({
                   z,
                   drawFn: () =>
-                    isEndlessHighwayEntrance(eng.stage, st.loopBack) && !st.visited
+                    st.escapeExit && !st.visited
+                      ? drawEscapeRamp(ctx, st, z, eng.stage, camX, shakeX)
+                      : isEndlessHighwayEntrance(eng.stage, st.loopBack) && !st.visited
                       ? drawEndlessSideHighway(ctx, st, z, eng.stage, camX, shakeX)
                       : eng.stage === "yacht"
                       ? draw3DOceanDock(ctx, st, z, camX, shakeX)
@@ -8425,7 +9023,7 @@ export default function StayInYourLaneGame() {
                 if (k < 1) {
                   ctx.save();
                   ctx.globalAlpha = 1 - k;
-                  draw3DPlayerCarRear(ctx, pPlayer.sx, pPlayer.sy - 8 - k * 70, eng.carTier, rider.car, eng.upgrades, 0);
+                  drawAdultSuvRear(ctx, pPlayer.sx, pPlayer.sy - 8 - k * 70, eng.upgrades, 0);
                   ctx.restore();
                 }
                 if (k > 0) {
@@ -8449,9 +9047,11 @@ export default function StayInYourLaneGame() {
                   ctx.restore();
                 }
               } else {
-                draw3DPlayerCarRear(ctx, pPlayer.sx, pPlayer.sy - 8, eng.carTier, rider.car, eng.upgrades, jumpLift);
+                drawStageVehicleRear(ctx, eng.stage, pPlayer.sx, pPlayer.sy - 8, rider.car, eng.upgrades, jumpLift);
               }
             }
+
+            drawFamilyChaseGroup(ctx, eng, playerWorldX, camX, shakeX);
 
             if (eng.transformTimer > 0) {
               const prog = 1 - eng.transformTimer / 1.4;
@@ -8539,6 +9139,38 @@ export default function StayInYourLaneGame() {
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.fillText("▼ " + eng.losingTitle + " • NO FINISH LINE ▼", CW / 2, 205, 680);
+            ctx.restore();
+          }
+
+          if (phaseRef.current === "playing" && isLowLifePoints(eng.stage, eng.lifePoints)) {
+            const pu = 0.5 + 0.5 * Math.sin(eng.time * 6);
+            ctx.save();
+            ctx.globalAlpha = 0.7 + 0.3 * pu;
+            ctx.fillStyle = "#FB7185";
+            ctx.font = "900 18px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(LOW_LIFE_CALLOUT, CW / 2, 188, 680);
+            ctx.restore();
+          }
+
+          if (phaseRef.current === "playing" && eng.familyCaught) {
+            ctx.save();
+            ctx.fillStyle = "#F9A8D4";
+            ctx.font = "900 18px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(FAMILY_CAUGHT_CALLOUT, CW / 2, 168, 690);
+            ctx.restore();
+          }
+
+          if (phaseRef.current === "playing" && eng.lifeGateHold) {
+            ctx.save();
+            ctx.fillStyle = "#FDE047";
+            ctx.font = "900 16px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(lifeGateMessage(eng.stage), CW / 2, 268, 690);
             ctx.restore();
           }
 
@@ -8674,8 +9306,8 @@ export default function StayInYourLaneGame() {
                 <span style={{ fontWeight: 800, fontSize: 12.5, color: "#7DE7FF" }}>
                   {tierLabel(hud.stage, hud.carTier)}
                 </span>
-                <span style={{ fontSize: 12.5 }}>
-                  Life Points <strong style={{ color: "#FDE047" }}>{hud.lifePoints}</strong>
+                <span style={{ fontSize: 12.5, color: hud.lowLife ? "#FB7185" : "#FDE047", fontWeight: 800 }}>
+                  {hud.lifeHud}
                 </span>
                 <span style={{ fontSize: 13, color: "#FB7185", fontWeight: 800 }}>
                   {"♥".repeat(hud.hearts)}
@@ -8759,9 +9391,31 @@ export default function StayInYourLaneGame() {
                   </div>
                 </div>
               )}
+              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 800, color: hud.lowLife ? "#FB7185" : "#FDE047" }}>TO NEXT STAGE</span>
+                <div style={{ flex: 1, height: 7, borderRadius: 99, background: "rgba(255,255,255,0.18)", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      height: "100%",
+                      width: Math.round(hud.lifeProgress * 100) + "%",
+                      background: hud.lowLife ? "#FB7185" : hud.lifeProgress >= 1 ? "#4ADE80" : "#FACC15",
+                    }}
+                  />
+                </div>
+              </div>
+              {hud.lowLife && (
+                <div style={{ fontSize: 11, marginTop: 2, fontWeight: 900, color: "#FB7185" }}>
+                  {LOW_LIFE_CALLOUT}
+                </div>
+              )}
+              {hud.lifeGateHold && (
+                <div style={{ fontSize: 11, marginTop: 2, fontWeight: 900, color: "#FDE047" }}>
+                  {lifeGateMessage(hud.stage)}
+                </div>
+              )}
               {(hud.kids > 0 || hud.debt) && (
                 <div style={{ fontSize: 11, marginTop: 2, fontWeight: 800, color: hud.familyDrain || hud.debt ? "#FB7185" : "#F9A8D4" }}>
-                  {hud.kids > 0 ? (hud.familyDrain ? "FAMILY DRAIN" : "Family Drain") + " • Kids: " + hud.kids : ""}
+                  {hud.familyHud}
                   {hud.debt ? (hud.kids > 0 ? " • " : "") + "Debt Interest" : ""}
                 </div>
               )}

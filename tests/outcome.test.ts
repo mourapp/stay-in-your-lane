@@ -31,7 +31,7 @@ describe("Outcome cards", () => {
     const library = buildOutcomeCard("LIBRARY", 150, "KNOWLEDGE IS KEY! +150");
     assert.equal(library.kind, "secret");
     assert.equal(library.header, "★ SECRET REWARD");
-    assert.equal(library.pointsLabel, "+150 PTS");
+    assert.equal(library.pointsLabel, "+150 LIFE POINTS");
     assert.equal(library.positive, true);
     assert.match(library.explanation, /knowledge/i);
     assert.ok(library.explanation.length <= 48);
@@ -44,10 +44,10 @@ describe("Outcome cards", () => {
     const candy = buildOutcomeCard("CANDY STORE", -20, "DISTRACTED! -20");
     assert.equal(candy.kind, "bad");
     assert.equal(candy.header, "✕ BAD CHOICE / SETBACK");
-    assert.equal(candy.pointsLabel, "-20 PTS");
+    assert.equal(candy.pointsLabel, "-20 LIFE POINTS");
     assert.equal(candy.positive, false);
     assert.match(candy.explanation, /distracted|cost/i);
-    assert.equal(outcomePointsLabel(-140), "-140 PTS");
+    assert.equal(outcomePointsLabel(-140), "-140 LIFE POINTS");
   });
 });
 
